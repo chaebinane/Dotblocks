@@ -47,7 +47,10 @@
       ],
       // Em Em Bm Em Dm Am B Em
       bass: [7, 7, 2, 7, 5, 0, 2, 7],
-      wave: 'square'
+      wave: 'square',
+      // Korobeiniki is a fast peddlers' dance, not a lament. Played slowly the minor
+      // key reads as mournful, which is exactly the feedback we got.
+      tempo: 132, tempoMax: 176
     },
     /* "Kalinka" — Ivan Larionov, 1860. Larionov died in 1889, so the work is in
        the public domain worldwide. Refrain only, in A minor. */
@@ -65,7 +68,8 @@
       ],
       // Am Am Em Am Am Em Am Am
       bass: [0, 0, 7, 0, 0, 7, 0, 0],
-      wave: 'square'
+      wave: 'square',
+      tempo: 138, tempoMax: 182
     },
     /* "Dance of the Sugar Plum Fairy" from The Nutcracker — Pyotr Ilyich
        Tchaikovsky, 1892. Tchaikovsky died in 1893; the work is in the public
@@ -83,7 +87,9 @@
       ],
       // Em Em B7 Em Em B7 Em Em — sparse, so the celesta figure stays exposed
       bass: [7, 7, 2, 7, 7, 2, 7, 7],
-      wave: 'triangle'
+      wave: 'triangle',
+      // Graceful rather than driving; pushing this one to dance tempo just sounds frantic.
+      tempo: 112, tempoMax: 144
     }
   };
   const TUNE_IDS = Object.keys(TUNES);
@@ -265,8 +271,14 @@
     }
 
     tempo() {
-      if (this.mode === 'puzzle') return 74;
-      return Math.min(146, 86 + (this.level - 1) * 4 + this.danger * 8);
+      const t = this.tune();
+      /* 86 BPM was the old drop-mode floor for every style. For a folk dance that is
+         roughly half speed, and a minor-key melody at half speed reads as sad. Each tune
+         now carries its own tempo, and the ambient preset keeps a slower one on purpose. */
+      if (this.mode === 'puzzle') return t ? Math.round((t.tempo || 132) * 0.78) : 74;
+      const base = t ? (t.tempo || 132) : 96;
+      const cap = t ? (t.tempoMax || 176) : 128;
+      return Math.min(cap, base + (this.level - 1) * 4 + this.danger * 8);
     }
 
     scheduler() {
@@ -309,8 +321,9 @@
       const calm = this.mode === 'puzzle';
       const hit = tune.steps[step];
       if (hit) {
-        // Slight gap before the next note so repeated pitches stay articulated.
-        const dur = Math.max(0.08, hit.dur * stepSeconds * 0.9);
+        /* Shorter than the slot so notes detach instead of running together. Legato at
+           speed turns the tune into a drone; the gap is what makes it bounce. */
+        const dur = Math.max(0.055, hit.dur * stepSeconds * (calm ? 0.82 : 0.66));
         this.tone(
           semitone(hit.note), dur, at,
           calm ? 'triangle' : tune.wave,
@@ -325,10 +338,15 @@
         const root = tune.bass[bar];
         // Alternate root and fifth for a walking chiptune bass.
         const degree = beat % 2 === 0 ? root : root + 7;
-        this.tone(semitone(-24 + degree), stepSeconds * 3.1, at, 'triangle', calm ? 0.09 : 0.115, this.musicBus, 0);
+        this.tone(semitone(-24 + degree), stepSeconds * (calm ? 2.6 : 1.5), at, 'triangle', calm ? 0.09 : 0.12, this.musicBus, 0);
       }
       if (!calm && step % 4 === 2) {
         this.noise(0.026, at, 0.014, this.musicBus, 0);
+      }
+      /* One offbeat tick per bar-half. Enough to imply a groove without flooding the
+         graph with buffer allocations at high tempo. */
+      if (!calm && step % 8 === 7) {
+        this.noise(0.015, at, 0.008, this.musicBus, 0.2);
       }
       if (this.danger > 0 && step % 16 === 12) {
         this.noise(0.04, at, 0.02 * this.danger, this.musicBus, 0);
