@@ -189,6 +189,7 @@
 - `?lang=ko` 또는 `?lang=en` (없으면 마지막으로 선택한 언어를 씁니다. 설정 서랍 맨 위 또는 닷패드 F4 메뉴에서 전환)
 - `?embed=1`
 - `?monitor=1` (닷패드 모니터 열기, `M` 키로도 토글)
+- `?sdk=safechunk` (MTU 탐색 없이 20바이트 고정 청크를 쓰는 SDK 변형. 핀이 안 올라올 때 확인용)
 - `?preview=1`
 - `?rotate=cw` 또는 `?rotate=ccw`
 

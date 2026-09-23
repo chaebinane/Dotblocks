@@ -638,10 +638,12 @@
     <dt>마지막 전송</dt><dd id="dpMonAge">—</dd>
     <dt>대기 중</dt><dd id="dpMonPending">—</dd>
     <dt>재동기화</dt><dd id="dpMonResyncN">—</dd>
+    <dt>오류</dt><dd id="dpMonErr">—</dd>
     <dt>점자 줄</dt><dd id="dpMonBrl">—</dd>
   </dl>
   <div class="dpmon-log" id="dpMonLog" aria-label="전송 로그"></div>
   <div class="dpmon-actions">
+    <button type="button" id="dpMonSelfTest">전체 핀 올리기 테스트</button>
     <button type="button" id="dpMonResync">핀 다시 그리기</button>
     <button type="button" id="dpMonCopy">요약 복사</button>
     <button type="button" id="dpMonClear">로그 지우기</button>
@@ -1262,7 +1264,8 @@
      therefore scales with how many pins that frame actually changed. */
   const PAD_BIG_DIFF=240,PAD_BIG_INTERVAL=520;
   let padLastHex='',padLastBrl='',padLastSentAt=-1e9,padPending=null,padFlushTimer=0,padCooldown=PAD_MIN_INTERVAL;
-  const padStats={sent:0,coalesced:0,deduped:0,lastDiff:0,lastReason:'—'};
+  const padStats={sent:0,coalesced:0,deduped:0,lastDiff:0,lastReason:'—',errors:0,buildErrors:0};
+  let padLastError='';
   const padLog=[];
   function hexDiffPins(a,b){
     if(!a||!b||a.length!==b.length)return 2400;
@@ -1280,7 +1283,11 @@
     padStats.sent++;padStats.lastDiff=diff;padStats.lastReason=reason||'—';
     padLog.unshift(`${new Date().toLocaleTimeString('ko-KR',{hour12:false})}.${String(Math.floor(performance.now()%1000)).padStart(3,'0')}  ${String(diff).padStart(4)}핀 변경  ${reason||''}  대기 ${padCooldown}ms`);
     if(padLog.length>60)padLog.pop();
-    try{sdk.displayGraphicData(hex);sdk.displayTextData(brl)}catch(e){}
+    /* 예전에는 여기서 예외를 통째로 삼켰습니다. 전송이 실패해도 화면에는 아무 흔적이 남지
+       않아, "핀이 안 올라온다"는 상황에서 게임이 안 보낸 것인지 기기가 못 받은 것인지 구분할
+       수 없었습니다. 이제 모니터에 남깁니다. */
+    try{sdk.displayGraphicData(hex);sdk.displayTextData(brl);padLastError=''}
+    catch(e){padLastError=(e&&e.message)||String(e);padStats.errors++;padLog.unshift('   ⚠ 전송 실패: '+padLastError)}
   }
   function padFlush(){
     padFlushTimer=0;
@@ -1299,7 +1306,8 @@
   function renderPad(force=false){
     if(!dpConnected||!sdk)return;
     let hex,brl;
-    try{hex=encodeHardware(portraitToHardware(buildPortraitFrame()));brl=brailleLine()}catch(e){return}
+    try{hex=encodeHardware(portraitToHardware(buildPortraitFrame()));brl=brailleLine()}
+    catch(e){padStats.buildErrors++;padLastError='프레임 생성 실패: '+((e&&e.message)||e);return}
     if(hex===padLastHex&&brl===padLastBrl){padPending=null;padStats.deduped++;return}
     const now=performance.now(),since=now-padLastSentAt;
     if(!force&&since<padCooldown){
@@ -1491,7 +1499,8 @@
     dpMonGrid($('dpMonLive'),liveG,false);
     dpMonGrid($('dpMonDiff'),diffG,true);
     const age=padLastSentAt<0?null:Math.round(performance.now()-padLastSentAt);
-    $('dpMonState').textContent=dpConnected?'닷패드 연결됨':'닷패드 없음 (프레임은 계산됨)';
+    $('dpMonState').textContent=(dpConnected?'닷패드 연결됨':'닷패드 없음')
+      +(params.get('sdk')==='safechunk'?' · SDK safechunk':'');
     $('dpMonMatch').innerHTML=diff===0
       ? '<span class="dpmon-ok">일치</span>'
       : '<span class="dpmon-diff">'+diff+'핀 다름</span>';
@@ -1500,6 +1509,9 @@
     $('dpMonAge').textContent=(age===null?'없음':age+'ms 전')+' · 대기시간 '+padCooldown+'ms';
     $('dpMonPending').textContent=padPending?'있음 (곧 전송)':'없음';
     $('dpMonResyncN').textContent=padResyncCount+'회'+(padResyncing?' (진행 중)':'');
+    $('dpMonErr').innerHTML=(padStats.errors||padStats.buildErrors)
+      ? '<span class="dpmon-diff">전송 실패 '+padStats.errors+'회 · 생성 실패 '+padStats.buildErrors+'회</span><br>'+(padLastError||'')
+      : '<span class="dpmon-ok">없음</span>';
     $('dpMonBrl').textContent=(padLastBrl||'—')+(padLastBrl!==brailleLine()?'  ← 현재와 다름':'');
     $('dpMonLog').textContent=padLog.slice(0,12).join('\n')||'전송 없음';
   }
@@ -1572,6 +1584,27 @@
     settings.padMap=clonePadMap(DEFAULT_PAD_MAP);rebuildPadReverse();saveSettings();renderPadMap();selectPadTab(wasPuzzle?'puzzle':'drop');
     speak(S('닷패드 키를 기본값으로 되돌렸어요.','DotPad keys reset to defaults.'));
   });
+  /* 프레임 생성·인코딩·차분 전송을 전부 건너뛰고 SDK의 전체 올리기/내리기만 호출합니다.
+     여기서 핀이 올라오면 연결과 기기는 정상이고 문제는 우리 프레임 쪽, 여기서도 안 올라오면
+     연결 또는 기기 쪽입니다. 둘을 가르는 가장 빠른 방법입니다. */
+  async function padSelfTest(){
+    if(!dpConnected||!sdk){speak(S('닷패드가 연결되어 있지 않아요.','DotPad is not connected.'));return}
+    const log=m=>{padLog.unshift('   ◆ 자가진단: '+m);dpMonTick()};
+    try{
+      log('전체 핀 올리기');speak(S('전체 핀을 올립니다. 손으로 확인해 주세요.','Raising all pins. Check by touch.'));
+      sdk.displayAllUp();
+      await wait(1500);
+      log('전체 핀 내리기');sdk.displayAllDown();
+      await wait(1000);
+      log('정상 화면 복귀');padResetCache();renderPad(true);
+      speak(S('자가진단이 끝났습니다. 전체 핀이 올라왔었다면 연결은 정상입니다.','Self test done. If all pins rose, the connection is fine.'));
+    }catch(e){
+      padLastError=(e&&e.message)||String(e);padStats.errors++;
+      log('실패 — '+padLastError);
+      speak(S('자가진단 중 오류가 났어요.','The self test failed.'));
+    }
+  }
+  $('dpMonSelfTest').addEventListener('click',padSelfTest);
   $('dpMonResync').addEventListener('click',()=>padForceResync('모니터'));
   $('dpMonClose').addEventListener('click',()=>dpMonOpen(false));
   $('dpMonClear').addEventListener('click',()=>{padLog.length=0;padStats.sent=0;padStats.coalesced=0;padStats.deduped=0;dpMonTick()});
@@ -1586,6 +1619,9 @@
         +', 변경 '+padStats.lastDiff+'핀, 사유 '+padStats.lastReason+', 대기시간 '+padCooldown+'ms',
       '대기 프레임: '+(padPending?'있음':'없음'),
       '재동기화: '+padResyncCount+'회'+(padResyncing?' (진행 중)':''),
+      '오류: 전송 실패 '+padStats.errors+'회, 프레임 생성 실패 '+padStats.buildErrors+'회'+(padLastError?' / 마지막: '+padLastError:''),
+      'SDK: '+(params.get('sdk')==='safechunk'?'safechunk (20바이트 고정)':'기본 (MTU 탐색)'),
+      '기기: '+(navigator.userAgent||'').slice(0,120),
       '점자(전송): '+padLastBrl,'점자(현재): '+brailleLine(),
       '','전송 로그',...padLog.slice(0,30)].join('\n');
     try{navigator.clipboard.writeText(txt)}catch(e){}
@@ -1669,7 +1705,11 @@
     const action=padActionFor(mode==='drop'?'drop':'puzzle',keyCode);
     if(action&&PAD_ACTIONS[action])PAD_ACTIONS[action].run();
   }
-  async function loadSDK(){try{const m=await import(new URL('./dotpad-sdk/DotPadSDK-3.0.0.js',document.baseURI).href);KeyCodes=m.KeyCodes;DataCodes=m.DataCodes;rebuildPadReverse();renderPadMap();sdk=new m.DotPadSDK();scanner=new m.DotPadScanner();sdk.setCallBack((device,code)=>{if(code===DataCodes.Connected){dpConnected=true;setDpUI(true);setTimeout(()=>{try{sdk.displayAllDown();padResetCache();setTimeout(()=>renderPad(true),250)}catch(e){}},180)}else if(code===DataCodes.Disconnected){dpConnected=false;setDpUI(false)}},(device,keyCode)=>handleDotPadKey(keyCode));return true}catch(e){console.error('[DOT BLOCKS] dotpad-sdk/DotPadSDK-3.0.0.js를 불러오지 못했습니다. index.html은 단독 파일이 아니라 audio-engine.js·tts.js·superdot-tts-core.js 등 형제 파일과 같은 폴더에 있어야 합니다.',e);return false}}
+  async function loadSDK(){try{/* ?sdk=safechunk 로 열면 MTU 탐색 없이 20바이트 고정 청크를 쓰는 변형을 씁니다.
+       안드로이드에서 기능키는 되는데 핀만 안 올라오는 증상의 1순위 용의자가 이 탐색이라,
+       배포본을 두 벌 만들지 않고 주소로 A/B 확인할 수 있게 해 둡니다. */
+      const sdkFile=params.get('sdk')==='safechunk'?'DotPadSDK-3.0.0-safechunk.js':'DotPadSDK-3.0.0.js';
+      const m=await import(new URL('./dotpad-sdk/'+sdkFile,document.baseURI).href);KeyCodes=m.KeyCodes;DataCodes=m.DataCodes;rebuildPadReverse();renderPadMap();sdk=new m.DotPadSDK();scanner=new m.DotPadScanner();sdk.setCallBack((device,code)=>{if(code===DataCodes.Connected){dpConnected=true;setDpUI(true);setTimeout(()=>{try{sdk.displayAllDown();padResetCache();setTimeout(()=>renderPad(true),250)}catch(e){}},180)}else if(code===DataCodes.Disconnected){dpConnected=false;setDpUI(false)}},(device,keyCode)=>handleDotPadKey(keyCode));return true}catch(e){console.error('[DOT BLOCKS] dotpad-sdk/DotPadSDK-3.0.0.js를 불러오지 못했습니다. index.html은 단독 파일이 아니라 audio-engine.js·tts.js·superdot-tts-core.js 등 형제 파일과 같은 폴더에 있어야 합니다.',e);return false}}
   function setDpUI(on){dpBtn.dataset.on=on?'1':'0';
     /* 버튼은 상태가 아니라 누르면 일어나는 일을 말해야 합니다. 연결된 상태에서 "닷패드 연결됨"이라고
        적혀 있으면 눌러도 되는 버튼인지 알 수 없습니다. */
@@ -1778,7 +1818,7 @@
   function applyLang(){if(LANG!=='en')return;document.documentElement.lang='en';document.title='DOT BLOCKS';$('blindBadge').textContent='BLIND-FIRST';$('scoreTitle').textContent='Game Stats';$('scoreLabel').textContent='Score';$('secondaryLabel').textContent='Lines';$('levelLabel').textContent='Level';$('bestLabel').textContent='Best';$('nextTitle').textContent='Next Piece';$('holdTitle').textContent='Held Piece';$('holdHint').textContent='C / F1+F2';$('verticalTitle').textContent='Portrait DotPad';$('orientationText').innerHTML='<strong>40×60 logical pins</strong> rotate automatically into the physical 60×40 output. Stand the DotPad with controls at the bottom.';$('legend').innerHTML='<span class="legend-sample outline" aria-hidden="true"></span><span>Completely filled surface: settled and moving blocks</span><span class="legend-sample solid" aria-hidden="true"></span><span>F1+F3: highlight just your piece</span><span class="legend-sample ghost" aria-hidden="true"></span><span>Horizontal line: landing preview</span>';$('trayTitle').textContent='Pieces';$('controlsTitle').textContent='Controls';$('padKeysTitle').textContent='DotPad Keys';$('accessTitle').textContent='Audio & Accessibility';$('speechLabel').textContent='Speech guidance';$('speechModeLabel').textContent='Speech source';speechModeSelect.options[0].text='SuperDot TTS';speechModeSelect.options[1].text='Screen reader only';speechModeSelect.options[2].text='Both';$('sfxLabel').textContent='Directional earcons';$('musicLabel').textContent='Procedural music';$('assistLabel').textContent='Tactile-friendly lock delay';$('spawnHoldLabel').textContent='Always pause new piece';$('speedLabel').textContent='Drop speed';speedSelect.options[0].text='Tactile slow';speedSelect.options[1].text='Tactile turn-based';speedSelect.options[2].text='Relaxed';speedSelect.options[3].text='Standard';speedSelect.options[4].text='Challenge';$('musicStyleLabel').textContent='Music style';$('padMapTitle').textContent='DotPad Keys';$('padMapHelp').textContent='Pick a DotPad key for each action. Choosing a key already in use clears it from the other action. F1+F4 is reserved for opening settings.';/* 아래는 이전에 번역 목록에서 빠져 있던 항목들. 영어 모드에서 한글이 남아 있었다. */
     $('introLangBtn').textContent='한국어';$('introLangBtn').setAttribute('aria-label','Switch to Korean');
     $('modeChoice').setAttribute('aria-label','Difficulty');
-    $('diagTitle').textContent='Diagnostics';$('dpMonBtnLabel').textContent='DotPad monitor';$('dpMonBtnState').textContent='M key';
+    $('dpMonSelfTest').textContent='Raise all pins (test)';$('diagTitle').textContent='Diagnostics';$('dpMonBtnLabel').textContent='DotPad monitor';$('dpMonBtnState').textContent='M key';
     $('diagHelp').textContent='Compares the frame actually sent to the DotPad against the current board, highlighting differing pins in red.';
     $('resultScoreUnit').textContent='pts';$('resultReason').textContent='Game record saved.';
     $('statusText').textContent='Getting the game ready.';
