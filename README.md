@@ -190,6 +190,7 @@
 - `?embed=1`
 - `?monitor=1` (닷패드 모니터 열기, `M` 키로도 토글)
 - `?sdk=safechunk` (MTU 탐색 없이 20바이트 고정 청크를 쓰는 SDK 변형. 핀이 안 올라올 때 확인용)
+- `?tunes=off` (Dot Tunes 자동 탐지 끄기)
 - `?preview=1`
 - `?rotate=cw` 또는 `?rotate=ccw`
 
@@ -239,6 +240,8 @@
 - `audio-engine.js`: CC0 절차형 BGM과 방향 이어콘
 - `tts.js`: 음성 코어 로더 (호스트의 `/tts.js`가 있으면 그쪽 `TW_TTS`에 자리를 넘김)
 - `superdot-tts-core.js`: 슈퍼닷 TTS 구현
+- `dot-tunes-link.js`: Dot Tunes 연결 모듈. 앱이 켜져 있으면 연결 단추 없이 닷패드를 씁니다
+  (닷게임즈 공용 — 다른 게임에 그대로 복사해 쓸 수 있습니다)
 - `dotpad-sdk/DotPadSDK-3.0.0.js`: DotPad SDK
 - `assets/intro-bg.webp`, `assets/intro-bg-mobile.webp`: 인트로 배경 이미지
 - `assets/board-frame.webp`: 보드를 감싸는 닷패드 베젤

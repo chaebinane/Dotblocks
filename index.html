@@ -617,7 +617,8 @@
       <div class="padmap" id="padMapPuzzle" role="tabpanel" aria-labelledby="padTabPuzzle" hidden></div>
       <button class="btn wide" type="button" id="padMapReset">기본값으로 되돌리기</button>
     </section>
-    <section class="sidecard"><h2 id="diagTitle">진단</h2><div class="toggle-list"><button class="toggle" id="dpMonBtn" type="button" aria-pressed="false"><span id="dpMonBtnLabel">닷패드 모니터</span><b id="dpMonBtnState">M 키</b></button></div><div class="helptext" id="diagHelp">실제로 닷패드에 전송된 프레임과 지금 게임판을 나란히 비교합니다. 어긋나면 차이 나는 핀을 붉게 표시합니다.</div></section>
+    <section class="sidecard"><h2 id="diagTitle">진단</h2><div class="toggle-list"><button class="toggle" id="dpMonBtn" type="button" aria-pressed="false"><span id="dpMonBtnLabel">닷패드 모니터</span><b id="dpMonBtnState">M 키</b></button>
+      <button class="toggle" id="tunesRetry" type="button"><span id="tunesRetryLabel">Dot Tunes 다시 찾기</span><b id="tunesState">확인 안 함</b></button></div><div class="helptext" id="diagHelp">실제로 닷패드에 전송된 프레임과 지금 게임판을 나란히 비교합니다. 어긋나면 차이 나는 핀을 붉게 표시합니다.</div></section>
     <section class="sidecard"><h2 id="verticalTitle">세로 닷패드</h2><div class="orientation" id="orientationText"><strong>40×60 논리 핀</strong>을 실제 60×40 출력으로 자동 회전합니다.</div><div class="legend" id="legend"><span class="legend-sample outline" aria-hidden="true"></span><span>빈틈 없이 꽉 찬 면: 쌓인 블록과 움직이는 블록</span><span class="legend-sample solid" aria-hidden="true"></span><span>F1+F3: 지금 블록만 강조해서 위치 확인</span><span class="legend-sample ghost" aria-hidden="true"></span><span>가로로 이어진 선: 예상 착지</span></div></section>
   </aside>
 
@@ -736,6 +737,13 @@
   let mode=null,running=false,paused=false,over=true,scanMode=false,scanResume=false,isAnimating=false;
   let rotateDir=params.get('rotate')==='ccw'?'ccw':'cw';
   let sdk=null,scanner=null,KeyCodes=null,DataCodes=null,dpConnected=false;
+  /* 닷패드에 닿는 경로는 두 가지입니다.
+       'direct' — 이 페이지가 Web Bluetooth로 직접 붙는다(기존 동작)
+       'tunes'  — Dot Tunes(127.0.0.1:8291)가 닷패드를 쥐고 있고 우리는 HTTP로 보낸다
+     닷패드는 블루투스로 한 곳에만 붙으므로 둘을 절대 섞지 않습니다. tunes로 붙은 창에서는
+     직접 연결을 시도조차 하지 않습니다. */
+  let padLink='none',tunes=null,tunesWaiting=false;
+  const usingTunes=()=>padLink==='tunes'&&!!tunes;
   let dropTimer=0,dropLast=0,gravityAccumulator=0,groundedAt=0,lastDanger=0,locating=false;
   /* groundedAt is the restartable lock timer; groundedFirstAt is when the piece
      first touched down and never moves, so the total grace has a ceiling. */
@@ -1276,6 +1284,20 @@
     }
     return d;
   }
+  /* 출력 경로를 한 곳으로 모읍니다. 아래 네 함수 말고는 sdk.display*를 직접 부르지 않습니다. */
+  function padOutFrame(hex,brl){
+    if(usingTunes())return tunes.send(hex,brl);
+    sdk.displayGraphicData(hex);sdk.displayTextData(brl);
+  }
+  function padOutAllUp(){
+    if(usingTunes())return tunes.allUp();
+    sdk.displayAllUp&&sdk.displayAllUp();
+  }
+  function padOutAllDown(){
+    if(usingTunes())return tunes.allDown();
+    sdk.displayAllDown&&sdk.displayAllDown();
+  }
+  function padOutReady(){return usingTunes()?tunes.deviceCount>0:(dpConnected&&!!sdk)}
   function padSend(hex,brl,reason){
     const diff=hexDiffPins(padLastHex,hex);
     padLastHex=hex;padLastBrl=brl;padLastSentAt=performance.now();
@@ -1286,12 +1308,12 @@
     /* 예전에는 여기서 예외를 통째로 삼켰습니다. 전송이 실패해도 화면에는 아무 흔적이 남지
        않아, "핀이 안 올라온다"는 상황에서 게임이 안 보낸 것인지 기기가 못 받은 것인지 구분할
        수 없었습니다. 이제 모니터에 남깁니다. */
-    try{sdk.displayGraphicData(hex);sdk.displayTextData(brl);padLastError=''}
+    try{padOutFrame(hex,brl);padLastError=''}
     catch(e){padLastError=(e&&e.message)||String(e);padStats.errors++;padLog.unshift('   ⚠ 전송 실패: '+padLastError)}
   }
   function padFlush(){
     padFlushTimer=0;
-    if(!padPending||!dpConnected||!sdk){padPending=null;return}
+    if(!padPending||!dpConnected||!padOutReady()){padPending=null;return}
     const p=padPending;padPending=null;
     /* Re-check the cooldown: the frame may have been queued behind a big update whose
        cooldown is still running, in which case wait out the remainder rather than
@@ -1304,7 +1326,7 @@
      await and their whole point is the alternation, so they bypass the spacing. They still
      go through the duplicate check. */
   function renderPad(force=false){
-    if(!dpConnected||!sdk)return;
+    if(!dpConnected||!padOutReady()||padSelfTesting)return;
     let hex,brl;
     try{hex=encodeHardware(portraitToHardware(buildPortraitFrame()));brl=brailleLine()}
     catch(e){padStats.buildErrors++;padLastError='프레임 생성 실패: '+((e&&e.message)||e);return}
@@ -1343,10 +1365,10 @@
      pin drop, hence it runs at moments the board is changing anyway plus on demand. */
   let padResyncing=false,padResyncCount=0;
   async function padForceResync(reason){
-    if(!dpConnected||!sdk||padResyncing)return false;
+    if(!dpConnected||!padOutReady()||padResyncing)return false;
     padResyncing=true;padResyncCount++;
     try{
-      sdk.displayAllDown();
+      padOutAllDown();
       padResetCache();
       await wait(PAD_BIG_INTERVAL);
       renderPad(true);
@@ -1375,7 +1397,7 @@
     return g;
   }
   function wait(ms){return new Promise(r=>setTimeout(r,ms))}
-  async function padPulse(){if(!dpConnected||!sdk)return;try{for(let i=0;i<3;i++){sdk.displayAllUp&&sdk.displayAllUp();await wait(70);sdk.displayAllDown&&sdk.displayAllDown();await wait(55)}padResetCache();renderPad(true)}catch(e){}}
+  async function padPulse(){if(!dpConnected||!padOutReady())return;try{for(let i=0;i<3;i++){padOutAllUp();await wait(70);padOutAllDown();await wait(55)}padResetCache();renderPad(true)}catch(e){}}
   // Danger no longer bakes a persistent rail into the board (see buildPortraitFrame).
   // Instead, entering a danger level fires this two-pulse edge flash on top of
   // whatever the board currently shows, then hands back to the normal frame —
@@ -1383,7 +1405,7 @@
   // still readable, but only at the moment it happens instead of for as long as
   // the stack stays tall.
   async function padDangerEdgePulse(level){
-    if(!dpConnected||!sdk)return;
+    if(!dpConnected||!padOutReady())return;
     const step=level>1?2:3,depth=level>1?20:12;
     try{
       for(let i=0;i<2;i++){
@@ -1430,7 +1452,7 @@
      cells over the otherwise-normal board, then drop straight back. Two frames, so it
      does not repeat the line-clear overload. */
   async function padLockPulse(cells,cw=4,ch=3){
-    if(!dpConnected||!sdk||!cells||!cells.length)return;
+    if(!dpConnected||!padOutReady()||!cells||!cells.length)return;
     try{
       const g=cloneFrame(buildPortraitFrame());
       for(const[x,y]of cells)fillTactileCell(g,x,y,cw,ch,'flash');
@@ -1499,7 +1521,8 @@
     dpMonGrid($('dpMonLive'),liveG,false);
     dpMonGrid($('dpMonDiff'),diffG,true);
     const age=padLastSentAt<0?null:Math.round(performance.now()-padLastSentAt);
-    $('dpMonState').textContent=(dpConnected?'닷패드 연결됨':'닷패드 없음')
+    $('dpMonState').textContent=(usingTunes()?('Dot Tunes · '+(tunes.deviceCount?tunes.label:'기기 대기'))
+        :dpConnected?'직접 연결됨':'닷패드 없음')
       +(params.get('sdk')==='safechunk'?' · SDK safechunk':'');
     $('dpMonMatch').innerHTML=diff===0
       ? '<span class="dpmon-ok">일치</span>'
@@ -1587,23 +1610,39 @@
   /* 프레임 생성·인코딩·차분 전송을 전부 건너뛰고 SDK의 전체 올리기/내리기만 호출합니다.
      여기서 핀이 올라오면 연결과 기기는 정상이고 문제는 우리 프레임 쪽, 여기서도 안 올라오면
      연결 또는 기기 쪽입니다. 둘을 가르는 가장 빠른 방법입니다. */
+  let padSelfTesting=false;
   async function padSelfTest(){
-    if(!dpConnected||!sdk){speak(S('닷패드가 연결되어 있지 않아요.','DotPad is not connected.'));return}
+    if(!dpConnected||!padOutReady()){speak(S('닷패드가 연결되어 있지 않아요.','DotPad is not connected.'));return}
     const log=m=>{padLog.unshift('   ◆ 자가진단: '+m);dpMonTick()};
     try{
+      /* 진단하는 동안 게임 루프가 보드 프레임을 끼워 넣으면 전체 올림 화면이 바로 덮여
+         손으로 확인할 수 없습니다. 진단이 끝날 때까지 일반 렌더링을 멈춥니다. */
+      padSelfTesting=true;
       log('전체 핀 올리기');speak(S('전체 핀을 올립니다. 손으로 확인해 주세요.','Raising all pins. Check by touch.'));
-      sdk.displayAllUp();
+      padOutAllUp();
       await wait(1500);
-      log('전체 핀 내리기');sdk.displayAllDown();
+      log('전체 핀 내리기');padOutAllDown();
       await wait(1000);
-      log('정상 화면 복귀');padResetCache();renderPad(true);
+      log('정상 화면 복귀');padSelfTesting=false;padResetCache();renderPad(true);
       speak(S('자가진단이 끝났습니다. 전체 핀이 올라왔었다면 연결은 정상입니다.','Self test done. If all pins rose, the connection is fine.'));
     }catch(e){
       padLastError=(e&&e.message)||String(e);padStats.errors++;
       log('실패 — '+padLastError);
       speak(S('자가진단 중 오류가 났어요.','The self test failed.'));
-    }
+    }finally{padSelfTesting=false}
   }
+  function syncTunesState(){
+    const el=$('tunesState');if(!el)return;
+    el.textContent=usingTunes()
+      ? (tunes.deviceCount?S('연결됨','Connected'):S('기다리는 중','Waiting'))
+      : (padLink==='direct'?S('직접 연결 중','Direct'):S('확인 안 함','Not found'));
+  }
+  $('tunesRetry').addEventListener('click',async()=>{
+    if(usingTunes()){syncTunesState();announce(S('이미 Dot Tunes로 연결되어 있어요.','Already connected through Dot Tunes.'),{phase:'ready',tts:true});return}
+    if(padLink==='direct'){announce(S('직접 연결 중이에요. Dot Tunes를 쓰려면 먼저 연결을 끊어 주세요.','Currently connected directly. Disconnect first to use Dot Tunes.'),{phase:'ready',tts:true});return}
+    announce(S('Dot Tunes를 찾는 중…','Looking for Dot Tunes…'),{phase:'ready',tts:false});
+    await tryDotTunes({manual:true});syncTunesState();
+  });
   $('dpMonSelfTest').addEventListener('click',padSelfTest);
   $('dpMonResync').addEventListener('click',()=>padForceResync('모니터'));
   $('dpMonClose').addEventListener('click',()=>dpMonOpen(false));
@@ -1620,6 +1659,7 @@
       '대기 프레임: '+(padPending?'있음':'없음'),
       '재동기화: '+padResyncCount+'회'+(padResyncing?' (진행 중)':''),
       '오류: 전송 실패 '+padStats.errors+'회, 프레임 생성 실패 '+padStats.buildErrors+'회'+(padLastError?' / 마지막: '+padLastError:''),
+      '경로: '+(usingTunes()?('Dot Tunes ('+tunes.deviceCount+'대, 키입력 '+(tunes.keyInput?'켬':'끔')+')'):padLink==='direct'?'직접 연결':'없음'),
       'SDK: '+(params.get('sdk')==='safechunk'?'safechunk (20바이트 고정)':'기본 (MTU 탐색)'),
       '기기: '+(navigator.userAgent||'').slice(0,120),
       '점자(전송): '+padLastBrl,'점자(현재): '+brailleLine(),
@@ -1713,31 +1753,129 @@
   function setDpUI(on){dpBtn.dataset.on=on?'1':'0';
     /* 버튼은 상태가 아니라 누르면 일어나는 일을 말해야 합니다. 연결된 상태에서 "닷패드 연결됨"이라고
        적혀 있으면 눌러도 되는 버튼인지 알 수 없습니다. */
-    $('dpLabel').textContent=on?S('닷패드 연결 해제','Disconnect DotPad'):S('닷패드 연결','Connect DotPad');
-    dpBtn.setAttribute('aria-label',on?S('닷패드 연결됨. 누르면 연결을 끊습니다.','DotPad connected. Press to disconnect.'):S('닷패드 연결','Connect DotPad'));$('introDpLabel').textContent=on?S('닷패드 연결됨 · 시작','DotPad connected · Start'):S('닷패드 연결하고 시작','Connect DotPad & start');if(on){padMenu=introScreen.hidden?null:'intro';speak(S('닷패드가 연결됐어요. 기기를 세로로 세우세요. 인트로에서는 F1 시작, F2 난이도 바꾸기, F3 도움말, F4 설정, F1+F2 블록 퍼즐입니다.','DotPad connected. Stand it vertically. On the intro screen, F1 starts, F2 changes difficulty, F3 help, F4 settings, F1 plus F2 Block Puzzle.'))}}
+    syncTunesState();
+    if(usingTunes()){
+      const n=tunes.deviceCount;
+      $('dpLabel').textContent=n?S('Dot Tunes · '+tunes.label,'Dot Tunes · '+tunes.label):S('닷패드 기다리는 중','Waiting for DotPad');
+      dpBtn.setAttribute('aria-label',n?S('Dot Tunes로 연결됨. 연결 단추가 필요 없습니다.','Connected through Dot Tunes. No connect button needed.')
+                                       :S('Dot Tunes가 닷패드를 다시 찾는 중입니다.','Dot Tunes is looking for the DotPad.'));
+    }else{
+      $('dpLabel').textContent=on?S('닷패드 연결 해제','Disconnect DotPad'):S('닷패드 연결','Connect DotPad');
+      dpBtn.setAttribute('aria-label',on?S('닷패드 연결됨. 누르면 연결을 끊습니다.','DotPad connected. Press to disconnect.'):S('닷패드 연결','Connect DotPad'));
+    }$('introDpLabel').textContent=on?S('닷패드 연결됨 · 시작','DotPad connected · Start'):S('닷패드 연결하고 시작','Connect DotPad & start');if(on){padMenu=introScreen.hidden?null:'intro';speak(S('닷패드가 연결됐어요. 기기를 세로로 세우세요. 인트로에서는 F1 시작, F2 난이도 바꾸기, F3 도움말, F4 설정, F1+F2 블록 퍼즐입니다.','DotPad connected. Stand it vertically. On the intro screen, F1 starts, F2 changes difficulty, F3 help, F4 settings, F1 plus F2 Block Puzzle.'))}}
   async function disconnectDotPad(){
     if(!sdk||!dpConnected)return;
     /* 핀을 내리고 끊습니다. 그대로 두면 마지막 게임 화면이 굳은 채 남아, 다음에 켰을 때
        무엇을 만지고 있는 것인지 알 수 없습니다. */
-    try{sdk.displayAllDown()}catch(e){}
+    try{padOutAllDown()}catch(e){}
     await wait(180);
     try{sdk.disconnect()}catch(e){}
     dpConnected=false;padResetCache();setDpUI(false);
     announce(S('닷패드 연결을 끊었어요.','DotPad disconnected.'),{phase:'ready',tts:true});
   }
-  async function connectDotPad(){if(!navigator.bluetooth){announce(S('이 브라우저는 블루투스를 지원하지 않아요. 크롬이나 엣지에서 열어 주세요.','Bluetooth is not supported. Open in Chrome or Edge.'),{phase:'ready',tts:true});return}if(!sdk){await loadSDK();if(!sdk){announce(S('닷패드 SDK 파일을 찾지 못했어요. 게임 폴더 전체를 함께 열어야 합니다.','Could not find the DotPad SDK file. The whole game folder needs to be served together.'),{phase:'ready',tts:true});return}}try{let dev=null;try{dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'DotPad'},{namePrefix:'KM2-'},{namePrefix:'KM3-'},{namePrefix:'DPK'},{namePrefix:'DMI'}],optionalServices:[scanner.DOTPAD_SERVICE]})}catch(e){if(e.name==='NotFoundError')dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[scanner.DOTPAD_SERVICE]});else throw e}if(dev){announce(S('닷패드에 연결 중…','Connecting to DotPad…'),{phase:'ready',tts:false});await sdk.connectBleDevice(dev)}}catch(e){if(e.name!=='NotFoundError')announce(S('닷패드 연결 실패: ','DotPad connection failed: ')+(e.message||e.name),{phase:'ready',tts:true})}}
+  /* ---------- DOT TUNES ----------
+     Dot Tunes가 켜져 있으면 연결 단추 단계를 건너뛰고 바로 쓸 수 있는 상태로 들어갑니다.
+     없으면 아무 일도 없었던 것처럼 기존 직접 연결 흐름이 그대로 보입니다. */
+  const TUNES_MISS_KEY='dotblocks-tunes-miss',TUNES_MISS_MAX=3;
+  function tunesMisses(){return Number(storageGet(TUNES_MISS_KEY)||0)}
+  /* 최근 Chrome은 사이트가 127.0.0.1에 요청하면 "로컬 네트워크 접근" 창을 띄울 수 있습니다.
+     Dot Tunes를 쓰지 않는 사람에게 매번 띄우지 않도록, 연속으로 못 찾으면 자동 탐지를 멈추고
+     설정의 수동 버튼으로 넘깁니다. 한 번이라도 찾으면 카운터는 지워집니다. */
+  function tunesShouldAutoProbe(){return params.get('tunes')!=='off'&&tunesMisses()<TUNES_MISS_MAX}
+
+  function tunesDeviceLost(){
+    tunesWaiting=true;padResetCache();
+    announce(S('닷패드를 기다리는 중이에요. Dot Tunes가 다시 연결하면 이어서 할 수 있어요.',
+               'Waiting for the DotPad. Play continues once Dot Tunes reconnects.'),{phase:'ready',tts:true});
+  }
+  function tunesDeviceBack(){
+    tunesWaiting=false;padResetCache();renderPad(true);
+    announce(S('닷패드가 다시 연결됐어요.','DotPad is back.'),{phase:'play',tts:true});
+  }
+  async function tryDotTunes({manual=false}={}){
+    if(usingTunes())return true;
+    if(padLink==='direct')return false;              // 직접 연결과 섞지 않는다
+    if(!manual&&!tunesShouldAutoProbe())return false;
+    let mod;
+    try{mod=await import(new URL('./dot-tunes-link.js',document.baseURI).href)}
+    catch(e){console.error('[DOT BLOCKS] dot-tunes-link.js를 불러오지 못했습니다.',e);return false}
+    const probe=await mod.probeDotTunes();
+    if(!probe.available){
+      if(probe.reason==='forbidden'){
+        /* Dot Tunes는 켜져 있는데 이 주소가 허용 목록에 없습니다. 개발 중에 가장 자주 만나는
+           상태라 조용히 넘기지 않고 분명히 알립니다. */
+        const msg=S('Dot Tunes가 이 주소를 아직 허용하지 않았어요. 닷 쪽에 주소를 등록해야 합니다.',
+                    'Dot Tunes has not allowed this origin yet. The address needs to be registered.');
+        padLog.unshift('   ⚠ Dot Tunes 403 — 출처 미허용: '+location.origin);
+        if(manual)announce(msg,{phase:'ready',tts:true});
+        console.warn('[DOT BLOCKS] Dot Tunes 403 — 허용 목록에 없는 출처:',location.origin);
+        return false;
+      }
+      storageSet(TUNES_MISS_KEY,String(tunesMisses()+1));
+      if(manual)announce(S('Dot Tunes를 찾지 못했어요.','Dot Tunes was not found.'),{phase:'ready',tts:true});
+      return false;
+    }
+    const link=await mod.openDotTunes({
+      onKey:(keyCode)=>handleDotPadKey(keyCode),
+      onDevices:(list)=>{
+        if(!usingTunes())return;
+        if(!list.length)tunesDeviceLost();
+        else if(tunesWaiting)tunesDeviceBack();
+        setDpUI(true);
+      },
+      onError:()=>{}
+    });
+    if(!link){storageSet(TUNES_MISS_KEY,String(tunesMisses()+1));return false}
+    storageSet(TUNES_MISS_KEY,'0');
+    tunes=link;padLink='tunes';dpConnected=true;tunesWaiting=false;
+    if(!KeyCodes)KeyCodes=TUNES_KEYCODES;                    // SDK를 못 불러온 경우의 대비
+    rebuildPadReverse();renderPadMap();
+    padResetCache();setDpUI(true);
+    setTimeout(()=>renderPad(true),120);
+    announce(S('Dot Tunes로 '+link.label+'에 연결됐어요. 연결 단추를 누르지 않아도 됩니다.',
+               'Connected to '+link.label+' through Dot Tunes. No connect button needed.'),{phase:'ready',tts:true});
+    return true;
+  }
+  /* SDK 모듈을 못 불러왔을 때도 키가 동작하도록 같은 이름들을 들고 있습니다. SDK의 KeyCodes는
+     값이 곧 이름이라 이 표와 동일합니다. */
+  const TUNES_KEYCODES=Object.freeze(Object.fromEntries(
+    ['KeyFunction1','KeyFunction2','KeyFunction3','KeyFunction4','KeyFunction12','KeyFunction13',
+     'KeyFunction14','KeyFunction23','KeyFunction24','KeyFunction34','KeyElse',
+     'PanningAll','PanningLeft','PanningRight','LPF1','RPF4'].map(k=>[k,k])));
+
+  async function connectDotPad(){
+    if(usingTunes()){
+      /* 닷패드는 블루투스로 한 곳에만 붙습니다. Dot Tunes가 쥐고 있는 기기에 직접 붙으려
+         시도하면 실패하거나 Dot Tunes 쪽 연결을 끊습니다. */
+      announce(S('이미 Dot Tunes로 연결되어 있어요.','Already connected through Dot Tunes.'),{phase:'ready',tts:true});
+      return;
+    }
+    padLink='direct';
+    if(!navigator.bluetooth){announce(S('이 브라우저는 블루투스를 지원하지 않아요. 크롬이나 엣지에서 열어 주세요.','Bluetooth is not supported. Open in Chrome or Edge.'),{phase:'ready',tts:true});return}if(!sdk){await loadSDK();if(!sdk){announce(S('닷패드 SDK 파일을 찾지 못했어요. 게임 폴더 전체를 함께 열어야 합니다.','Could not find the DotPad SDK file. The whole game folder needs to be served together.'),{phase:'ready',tts:true});return}}try{let dev=null;try{dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'DotPad'},{namePrefix:'KM2-'},{namePrefix:'KM3-'},{namePrefix:'DPK'},{namePrefix:'DMI'}],optionalServices:[scanner.DOTPAD_SERVICE]})}catch(e){if(e.name==='NotFoundError')dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[scanner.DOTPAD_SERVICE]});else throw e}if(dev){announce(S('닷패드에 연결 중…','Connecting to DotPad…'),{phase:'ready',tts:false});await sdk.connectBleDevice(dev)}}catch(e){if(e.name!=='NotFoundError')announce(S('닷패드 연결 실패: ','DotPad connection failed: ')+(e.message||e.name),{phase:'ready',tts:true})}}
   // Single hero CTA for the booth flow: try to connect, then start the currently
   // selected difficulty (Basic/tactile by default) either way. Someone without a
   // DotPad, or who cancels the browser device picker, still lands in the game —
   // the connect attempt is best-effort, never a gate.
-  async function connectAndStart(){if(!dpConnected)await connectDotPad();showPlay();newGame()}
+  async function connectAndStart(){
+    /* Dot Tunes로 이미 붙어 있으면 연결 단계를 통째로 건너뜁니다. */
+    if(!dpConnected&&!usingTunes())await connectDotPad();
+    showPlay();newGame();
+  }
 
   // ---------- INPUT / UI ----------
   document.addEventListener('keydown',ev=>{const k=ev.key;document.body.classList.add('kbd');ensureAudio();if(!introScreen.hidden){if(k==='1'||k==='2'||k==='3'){setDifficulty(Number(k)-1);ev.preventDefault();return}if(k==='p'||k==='P'){puzzleModeBtn.click();ev.preventDefault();return}if(k==='Enter'){showPlay();newGame();ev.preventDefault();return}}if(k==='Escape'&&!settingsDrawer.hidden){closeDrawer();ev.preventDefault();return}if(k==='1'){setMode('drop',true);ev.preventDefault();return}if(k==='2'){setMode('puzzle',true);ev.preventDefault();return}if(k==='h'||k==='H'||k==='?'){tutorial();ev.preventDefault();return}if(k==='n'||k==='N'){confirmedRestart();ev.preventDefault();return}if(k==='o'||k==='O'){toggleOrientation();ev.preventDefault();return}if(k==='s'||k==='S'){readStatus(false);ev.preventDefault();return}if(k==='d'||k==='D'){readStatus(true);ev.preventDefault();return}if(k==='v'||k==='V'){readNextHold();ev.preventDefault();return}if(k==='q'||k==='Q'){toggleScan();ev.preventDefault();return}if(k==='m'||k==='M'){dpMonOpen(dpMon.hidden);ev.preventDefault();return}if(k==='g'||k==='G'){speak(S('핀을 다시 그립니다.','Redrawing the pins.'));padForceResync('수동');ev.preventDefault();return}if(k==='Enter'&&over){confirmedRestart();ev.preventDefault();return}
     if(mode==='drop'){if(k==='ArrowLeft')moveDrop(-1,0);else if(k==='ArrowRight')moveDrop(1,0);else if(k==='ArrowDown')moveDrop(0,1);else if(k==='ArrowUp'||k==='x'||k==='X')rotateDrop();else if(k===' ')confirmedHardDrop();else if(k==='c'||k==='C')holdDrop();else if(k==='p'||k==='P')togglePause();else if(k==='f'||k==='F')padLocateCurrent();else return;ev.preventDefault()}
     else{if(k==='ArrowLeft')movePuzzle(-1,0);else if(k==='ArrowRight')movePuzzle(1,0);else if(k==='ArrowUp')movePuzzle(0,-1);else if(k==='ArrowDown')movePuzzle(0,1);else if(k==='r'||k==='R')rotatePuzzle();else if(k==='Tab')cyclePuzzle();else if(k===' '||k==='Enter')placePuzzle();else if(k==='f'||k==='F')padLocateCurrent();else return;ev.preventDefault()}});
   DIFFS.forEach((d,i)=>$(d.id).addEventListener('click',()=>setDifficulty(i)));
-  puzzleModeBtn.addEventListener('click',()=>{setMode('puzzle',false);syncModeTitle();speak(S('블록 퍼즐. 추가 게임입니다.','Block Puzzle. Bonus game.'))});startSelectedBtn.addEventListener('click',()=>{showPlay();newGame()});introConnectBtn.addEventListener('click',connectAndStart);homeBtn.addEventListener('click',()=>{tw('exit');showIntro()});menuBtn.addEventListener('click',openDrawer);drawerClose.addEventListener('click',closeDrawer);drawerBackdrop.addEventListener('click',closeDrawer);resumeBtn.addEventListener('click',togglePause);pauseHomeBtn.addEventListener('click',showIntro);restartBtn.addEventListener('click',()=>{resultOverlay.hidden=true;newGame()});resultHomeBtn.addEventListener('click',showIntro);newBtn.addEventListener('click',()=>{closeDrawer();newGame()});pauseBtn.addEventListener('click',togglePause);helpBtn.addEventListener('click',tutorial);statusBtn.addEventListener('click',()=>readStatus(false));scanBtn.addEventListener('click',toggleScan);dpBtn.addEventListener('click',()=>dpConnected?disconnectDotPad():connectDotPad());
+  puzzleModeBtn.addEventListener('click',()=>{setMode('puzzle',false);syncModeTitle();speak(S('블록 퍼즐. 추가 게임입니다.','Block Puzzle. Bonus game.'))});startSelectedBtn.addEventListener('click',()=>{showPlay();newGame()});introConnectBtn.addEventListener('click',connectAndStart);homeBtn.addEventListener('click',()=>{tw('exit');showIntro()});menuBtn.addEventListener('click',openDrawer);drawerClose.addEventListener('click',closeDrawer);drawerBackdrop.addEventListener('click',closeDrawer);resumeBtn.addEventListener('click',togglePause);pauseHomeBtn.addEventListener('click',showIntro);restartBtn.addEventListener('click',()=>{resultOverlay.hidden=true;newGame()});resultHomeBtn.addEventListener('click',showIntro);newBtn.addEventListener('click',()=>{closeDrawer();newGame()});pauseBtn.addEventListener('click',togglePause);helpBtn.addEventListener('click',tutorial);statusBtn.addEventListener('click',()=>readStatus(false));scanBtn.addEventListener('click',toggleScan);dpBtn.addEventListener('click',()=>{
+    if(usingTunes()){
+      const n=tunes.deviceCount;
+      announce(n?S('Dot Tunes로 '+tunes.label+'에 연결되어 있어요.','Connected to '+tunes.label+' through Dot Tunes.')
+                :S('Dot Tunes가 닷패드를 다시 찾고 있어요.','Dot Tunes is looking for the DotPad.'),{phase:'ready',tts:true});
+      return;
+    }
+    dpConnected?disconnectDotPad():connectDotPad();
+  });
   function toggleOrientation(){rotateDir=rotateDir==='cw'?'ccw':'cw';$('orientationLabel').textContent=rotateDir==='cw'?S('회전: 오른쪽','Rotate: right'):S('회전: 왼쪽','Rotate: left');renderPad();speak(rotateDir==='cw'?S('오른쪽으로 돌려 세우는 방향입니다.','Use clockwise portrait rotation.'):S('왼쪽으로 돌려 세우는 방향입니다.','Use counterclockwise portrait rotation.'))}
   orientationBtn.addEventListener('click',toggleOrientation);
   /* ── Sound toggle (Dot Games common component) ──────────────────────
@@ -1818,7 +1956,7 @@
   function applyLang(){if(LANG!=='en')return;document.documentElement.lang='en';document.title='DOT BLOCKS';$('blindBadge').textContent='BLIND-FIRST';$('scoreTitle').textContent='Game Stats';$('scoreLabel').textContent='Score';$('secondaryLabel').textContent='Lines';$('levelLabel').textContent='Level';$('bestLabel').textContent='Best';$('nextTitle').textContent='Next Piece';$('holdTitle').textContent='Held Piece';$('holdHint').textContent='C / F1+F2';$('verticalTitle').textContent='Portrait DotPad';$('orientationText').innerHTML='<strong>40×60 logical pins</strong> rotate automatically into the physical 60×40 output. Stand the DotPad with controls at the bottom.';$('legend').innerHTML='<span class="legend-sample outline" aria-hidden="true"></span><span>Completely filled surface: settled and moving blocks</span><span class="legend-sample solid" aria-hidden="true"></span><span>F1+F3: highlight just your piece</span><span class="legend-sample ghost" aria-hidden="true"></span><span>Horizontal line: landing preview</span>';$('trayTitle').textContent='Pieces';$('controlsTitle').textContent='Controls';$('padKeysTitle').textContent='DotPad Keys';$('accessTitle').textContent='Audio & Accessibility';$('speechLabel').textContent='Speech guidance';$('speechModeLabel').textContent='Speech source';speechModeSelect.options[0].text='SuperDot TTS';speechModeSelect.options[1].text='Screen reader only';speechModeSelect.options[2].text='Both';$('sfxLabel').textContent='Directional earcons';$('musicLabel').textContent='Procedural music';$('assistLabel').textContent='Tactile-friendly lock delay';$('spawnHoldLabel').textContent='Always pause new piece';$('speedLabel').textContent='Drop speed';speedSelect.options[0].text='Tactile slow';speedSelect.options[1].text='Tactile turn-based';speedSelect.options[2].text='Relaxed';speedSelect.options[3].text='Standard';speedSelect.options[4].text='Challenge';$('musicStyleLabel').textContent='Music style';$('padMapTitle').textContent='DotPad Keys';$('padMapHelp').textContent='Pick a DotPad key for each action. Choosing a key already in use clears it from the other action. F1+F4 is reserved for opening settings.';/* 아래는 이전에 번역 목록에서 빠져 있던 항목들. 영어 모드에서 한글이 남아 있었다. */
     $('introLangBtn').textContent='한국어';$('introLangBtn').setAttribute('aria-label','Switch to Korean');
     $('modeChoice').setAttribute('aria-label','Difficulty');
-    $('dpMonSelfTest').textContent='Raise all pins (test)';$('diagTitle').textContent='Diagnostics';$('dpMonBtnLabel').textContent='DotPad monitor';$('dpMonBtnState').textContent='M key';
+    $('dpMonSelfTest').textContent='Raise all pins (test)';$('tunesRetryLabel').textContent='Look for Dot Tunes';$('diagTitle').textContent='Diagnostics';$('dpMonBtnLabel').textContent='DotPad monitor';$('dpMonBtnState').textContent='M key';
     $('diagHelp').textContent='Compares the frame actually sent to the DotPad against the current board, highlighting differing pins in red.';
     $('resultScoreUnit').textContent='pts';$('resultReason').textContent='Game record saved.';
     $('statusText').textContent='Getting the game ready.';
@@ -1836,7 +1974,7 @@
     $('langTitle').textContent='언어 / Language';$('padMapReset').textContent='Reset to defaults';$('padTabDrop').textContent='Drop mode';$('padTabPuzzle').textContent='Block Puzzle';renderPadMap();$('sfxVolumeLabel').textContent='Effects volume';sfxVolumeSelect.options[0].text='Quiet';sfxVolumeSelect.options[1].text='Normal';sfxVolumeSelect.options[2].text='Loud';sfxVolumeSelect.options[3].text='Maximum';$('musicVolumeLabel').textContent='Music volume';$('dockVolLabel').textContent='Music volume';musicStyleSelect.options[0].text='Default (original ambient/chiptune)';musicStyleSelect.options[1].text='Korobeiniki (Russian folk, 1861)';musicStyleSelect.options[2].text='Kalinka (Larionov, 1860)';musicStyleSelect.options[3].text='Dance of the Sugar Plum Fairy (Tchaikovsky, 1892)';$('newLabel').textContent='Start';$('pauseLabel').textContent='Pause';$('statusLabel').textContent='Status';$('scanLabel').textContent='Surface scan';$('helpLabel').textContent='How to play';$('orientationLabel').textContent=rotateDir==='cw'?'Rotate: right':'Rotate: left';$('dpLabel').textContent='Connect DotPad';$('introDpLabel').textContent='Connect DotPad & start';$('pinLabel').textContent='Pin preview';$('playHelp').textContent='← → move · ↑ rotate · ↓ down (again on floor = lock) · Space×2 hard drop · C hold';syncSoundBtn();$('pinCap').innerHTML='Portrait 40×60<br>filled=blocks · line=landing · F1+F3=locate';$('introTitleText').textContent='DOT BLOCKS';$('introEyebrow').textContent='Tactile block game';$('introTagline').textContent='Build by touch, navigate by sound.';$('introDesc').textContent='Stand the DotPad upright and play without the screen.';$('diffPracticeName').textContent='Practice';$('diffPracticeDesc').textContent='Nothing falls on its own. Take your time and feel it out.';$('diffBasicName').textContent='Basic';$('diffBasicDesc').textContent='Falls very slowly. Best for playing by touch.';$('diffChallengeName').textContent='Challenge';$('diffChallengeDesc').textContent='Falls at familiar Tetris speed.';$('puzzleModeName').textContent='Bonus mode · Block Puzzle';$('introAccess').textContent='Enter to start without DotPad · 1/2/3 difficulty · P Block Puzzle';$('settingsTitle').textContent='Game Settings';$('pauseTitle').textContent='Paused';$('pauseDesc').textContent='The game and falling piece are paused. The current DotPad pin state is preserved.';$('resumeBtn').textContent='Resume';$('pauseHomeBtn').textContent='Back to Intro';$('resultTitle').textContent='Game Over';$('restartBtn').textContent='Play Again';$('resultHomeBtn').textContent='Choose Another Mode';setToggle(speechToggle,'speechState',settings.speech);setToggle(sfxToggle,'sfxState',settings.sfx);setToggle(musicToggle,'musicState',settings.music);setToggle(assistToggle,'assistState',settings.assist)}
 
   {const i=DIFFS.findIndex(d=>d.speed===settings.speed);if(i>=0)diffIndex=i}
-  applyMusicVolume(settings.musicVolume,{announce:false});renderPadMap();applyLang();syncSoundBtn();setMode(params.get('mode')==='puzzle'?'puzzle':'drop',false);showIntro();loadSDK();if(params.get('monitor')==='1')dpMonOpen(true);
+  applyMusicVolume(settings.musicVolume,{announce:false});renderPadMap();applyLang();syncSoundBtn();setMode(params.get('mode')==='puzzle'?'puzzle':'drop',false);showIntro();loadSDK().then(()=>tryDotTunes());if(params.get('monitor')==='1')dpMonOpen(true);
   if(params.get('preview')==='1'){pinwrap.classList.add('show');pinToggle.setAttribute('aria-pressed','true');drawPin()}
   tw('ready',{modes:['drop','puzzle'],lang:LANG});twSize();
 })();
