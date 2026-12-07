@@ -46,11 +46,10 @@ export async function probeDotTunes() {
 export async function openDotTunes({ onKey, onDevices, onError } = {}) {
   const probe = await probeDotTunes();
   if (!probe.available) return null;
-  /* 기기가 0대여도 링크는 연다. Dot Tunes가 끊긴 닷패드를 3분 동안 알아서 다시 붙이므로,
-     게임은 연결을 끝내지 말고 기다리는 편이 맞습니다. 다만 아직 한 번도 붙은 적이 없으면
-     (처음부터 0대) 직접 연결 흐름을 보여주는 쪽이 사용자에게 덜 혼란스럽습니다. */
-  if (!probe.devices.length) return null;
-
+  /* 기기가 0대여도 링크를 연다. Dot Tunes가 켜져 있다는 것 자체가 "이 창은 Dot Tunes를 쓴다"는
+     뜻이고, 앱이 끊긴 닷패드를 알아서 다시 붙이므로 게임은 기다리기만 하면 됩니다. 처음 열 때
+     닷패드가 꺼져 있던 경우도 여기에 해당합니다 — 나중에 켜면 devices 이벤트로 올라오므로
+     사용자가 연결 단추를 누를 일이 없습니다. */
   let devices = probe.devices;
   let closed = false;
   let es = null;
@@ -83,6 +82,11 @@ export async function openDotTunes({ onKey, onDevices, onError } = {}) {
     es.addEventListener('key', (e) => {
       let k;
       try { k = JSON.parse(e.data); } catch { return; }
+      /* Dot Tunes는 해석된 키(KeyFunction1 등)와 함께 누름·뗌의 raw 값(KeyRawFunction ·
+         KeyRawPerkins)도 보냅니다. 게임 SDK 3.0.0은 raw를 내지 않으므로 게임 쪽 키 처리는
+         이것을 모릅니다. 한 번 누르면 raw(누름) · 해석된 키 · raw(뗌)가 연달아 오는데,
+         그대로 넘기면 한 번 누른 것이 여러 번으로 보일 수 있어 여기서 버립니다. */
+      if (typeof k.keyCode === 'string' && k.keyCode.startsWith('KeyRaw')) return;
       onKey && onKey(k.keyCode, k.detail || '', k);
     });
     /* 끊기면 브라우저가 알아서 다시 붙습니다(서버 retry: 2000). 여기서 close()를 부르면

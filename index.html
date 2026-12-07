@@ -1722,7 +1722,10 @@
   }
   function padActionFor(m,keyCode){return padReverse[m]?padReverse[m][keyCode]:null}
   function handleDotPadKey(keyCode){
-    if(!KeyCodes)return;document.body.classList.add('kbd');ensureAudio();
+    if(!KeyCodes)return;
+    /* 링크 모듈에서 이미 걸러지지만, 직접 연결에 rawkeys SDK 변형을 쓰면 이 경로로도 들어옵니다.
+       raw는 누름과 뗌 양쪽에 오므로 한 번 누른 것이 두 번 처리될 수 있습니다. */
+    if(typeof keyCode==='string'&&keyCode.startsWith('KeyRaw'))return;document.body.classList.add('kbd');ensureAudio();
     if(padMenu==='settings'){handlePadSettingsKey(keyCode);return}
     if(!introScreen.hidden){
       if(keyCode===KeyCodes.KeyFunction1){showPlay();newGame()}
@@ -1816,7 +1819,7 @@
       return false;
     }
     const link=await mod.openDotTunes({
-      onKey:(keyCode)=>handleDotPadKey(keyCode),
+      onKey:(keyCode)=>handleDotPadKey(keyCode),   // raw 키는 링크 모듈에서 이미 걸러짐
       onDevices:(list)=>{
         if(!usingTunes())return;
         if(!list.length)tunesDeviceLost();
@@ -1827,13 +1830,19 @@
     });
     if(!link){storageSet(TUNES_MISS_KEY,String(tunesMisses()+1));return false}
     storageSet(TUNES_MISS_KEY,'0');
-    tunes=link;padLink='tunes';dpConnected=true;tunesWaiting=false;
+    tunes=link;padLink='tunes';dpConnected=true;
+    /* 처음부터 0대일 수 있습니다(닷패드 전원이 꺼진 채로 게임을 연 경우). 연결 단추를 보여주는
+       대신 중간에 빠졌을 때와 똑같이 기다립니다. 켜지면 devices 이벤트로 이어집니다. */
+    tunesWaiting=link.deviceCount===0;
     if(!KeyCodes)KeyCodes=TUNES_KEYCODES;                    // SDK를 못 불러온 경우의 대비
     rebuildPadReverse();renderPadMap();
     padResetCache();setDpUI(true);
-    setTimeout(()=>renderPad(true),120);
-    announce(S('Dot Tunes로 '+link.label+'에 연결됐어요. 연결 단추를 누르지 않아도 됩니다.',
-               'Connected to '+link.label+' through Dot Tunes. No connect button needed.'),{phase:'ready',tts:true});
+    if(!tunesWaiting)setTimeout(()=>renderPad(true),120);
+    announce(tunesWaiting
+      ? S('Dot Tunes를 찾았어요. 닷패드를 켜면 연결 단추 없이 바로 이어집니다.',
+          'Dot Tunes found. Turn the DotPad on and it connects with no button.')
+      : S('Dot Tunes로 '+link.label+'에 연결됐어요. 연결 단추를 누르지 않아도 됩니다.',
+          'Connected to '+link.label+' through Dot Tunes. No connect button needed.'),{phase:'ready',tts:true});
     return true;
   }
   /* SDK 모듈을 못 불러왔을 때도 키가 동작하도록 같은 이름들을 들고 있습니다. SDK의 KeyCodes는
